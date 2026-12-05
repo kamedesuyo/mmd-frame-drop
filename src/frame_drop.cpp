@@ -40,12 +40,23 @@ static void trace(const char *, int = 0, int = 0, int = 0) {}
 #endif
 #include "model_frames.h"
 #include "frame_drop_menu.h"
+static bool isProcessShuttingDown() {
+    using Fn = BOOLEAN (WINAPI *)();
+    static Fn fn = reinterpret_cast<Fn>(reinterpret_cast<void *>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress")));
+    return fn && fn() != 0;
+}
+
 class Factory : public IDirect3D9 {
   public:
     IDirect3D9 *inner;
     std::atomic<ULONG> refs{1};
     explicit Factory(IDirect3D9 *api) : inner(api) {}
-    ~Factory() { inner->Release(); }
+    ~Factory() {
+        // Skip D3D9 Release during ExitProcess to avoid NVIDIA driver DestroyDevice deadlocks.
+        if (!isProcessShuttingDown())
+            inner->Release();
+    }
 #include "IDirect3D9.inc"
 };
 class Device : public IDirect3DDevice9 {
@@ -61,6 +72,8 @@ class Device : public IDirect3DDevice9 {
         trace("device");
     }
     ~Device() {
+        if (isProcessShuttingDown())
+            return;
         frames.reset();
         inner->Release();
         factory->Release();
